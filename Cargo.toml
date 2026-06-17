@@ -1,0 +1,8 @@
+[package]
+name = "sigflac"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+scopeguard = "1.2.0"
+tokio = { version = "1.52.3", features = ["full"] }
