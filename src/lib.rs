@@ -79,7 +79,7 @@ where
     Fut: Future<Output = V> + Send + 'static,
 {
     type F = Fut;
-    
+
     fn make_future(&self, key: K) -> Self::F {
         self(key)
     }
@@ -183,7 +183,7 @@ mod tests {
         async fn worker(key: usize) -> usize {
             return key;
         }
-       
+
         rt.block_on(async move {
             let group = Group::new(handle.clone(), worker);
             let val = group.get(&0).await;
@@ -191,4 +191,3 @@ mod tests {
         });
     }
 }
-
