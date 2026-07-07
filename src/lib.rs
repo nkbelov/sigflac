@@ -148,6 +148,9 @@ where
 
             if task_state.generation != generation { return; }
             task_state.waiters -= 1;
+            if task_state.waiters == 0 {
+                task_state.handle.abort();
+            }
         }
 
         loop {
@@ -164,10 +167,10 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::{future::ready, sync::atomic::AtomicUsize};
+    use std::{future::ready, sync::atomic::AtomicUsize, time::Duration};
 
     use super::*;
-    use tokio::{runtime::Runtime, sync::Barrier};
+    use tokio::{runtime::Runtime, sync::Barrier, task::JoinError};
 
     fn make_rt() -> Runtime {
         tokio::runtime::Builder::new_current_thread()
@@ -227,6 +230,41 @@ mod tests {
                 let val = group_c.get(&0).await;
                 assert_eq!(val, Ok(1));
             });
+        });
+    }
+
+    #[test]
+    #[ntest::timeout(1000)]
+    fn cancels() {
+        let rt = make_rt();
+        let handle = rt.handle();
+        let handle_c = handle.clone();
+
+        let barrier = Arc::new(Barrier::new(2));
+        let barrier_c = barrier.clone();
+
+        let worker = move |_key: usize| {
+            let b = barrier_c.clone();
+            async move {
+                b.wait().await;
+                tokio::time::sleep(Duration::from_millis(1000)).await;
+                return 0;
+            }
+        };
+
+        let barrier_c = barrier.clone();
+        rt.block_on(async move {
+            let handle = tokio::spawn(async move {
+                let group = Group::new(handle_c.clone(), worker);
+                let val = group.get(&0).await;
+                assert!(matches!(val, Err(_)));
+            });
+
+            barrier_c.wait().await;
+            handle.abort();
+
+            let result = handle.await;
+            assert!(result.unwrap_err().is_cancelled());
         });
     }
 }
