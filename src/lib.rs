@@ -167,7 +167,11 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::{future::ready, sync::atomic::AtomicUsize, time::Duration};
+    use std::{
+        future::ready,
+        sync::atomic::{AtomicBool, AtomicUsize},
+        time::Duration,
+    };
 
     use super::*;
     use tokio::{runtime::Runtime, sync::Barrier, task::JoinError};
@@ -246,8 +250,15 @@ mod tests {
         let worker = move |_key: usize| {
             let b = barrier_c.clone();
             async move {
+                let ready = AtomicBool::new(false);
+                defer! {
+                    assert!(!ready.load(std::sync::atomic::Ordering::Relaxed));
+                }
+
                 b.wait().await;
                 tokio::time::sleep(Duration::from_millis(1000)).await;
+                ready.store(true, std::sync::atomic::Ordering::Relaxed);
+
                 return 0;
             }
         };
