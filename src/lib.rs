@@ -1,3 +1,5 @@
+mod new;
+
 use std::{
     collections::HashMap,
     hash::Hash,
@@ -59,8 +61,10 @@ where
     }
 }
 
+#[derive(Clone)]
 struct SharedState<K, V>(Arc<Mutex<State<K, V>>>);
 
+#[derive(Clone)]
 pub struct Group<K, V, W> {
     rt: tokio::runtime::Handle,
     state: SharedState<K, V>,
@@ -92,7 +96,7 @@ where
     W: Worker<K, V>,
     W::F: Future<Output = V> + Send + 'static,
 {
-    fn new(rt: Handle, worker: W) -> Self {
+    pub fn new(rt: Handle, worker: W) -> Self {
         let shared = SharedState(Arc::new(Mutex::new(State::<K, V>::new())));
 
         Self {
@@ -102,19 +106,18 @@ where
         }
     }
 
-    async fn get(&self, key: &K) -> Result<V, ()> {
-        let mut state = self.state.0.lock().unwrap();
-        let task_state = state.map.get_mut(key);
-
+    pub async fn get(&self, key: &K) -> Result<V, ()> {
         let generation: usize;
+        let mut watch_rx: tokio::sync::watch::Receiver<Option<V>>;
 
-        let mut rx = match task_state {
-            Some(task_state) => {
+        {
+            let mut state = self.state.0.lock().unwrap();
+
+            if let Some(task_state) = state.map.get_mut(key) {
                 task_state.waiters += 1;
                 generation = task_state.generation;
-                task_state.watch_rx.clone()
-            }
-            None => {
+                watch_rx = task_state.watch_rx.clone();
+            } else {
                 let fut = self.worker.make_future(key.clone());
                 let (tx, rx) = watch::channel(None);
 
@@ -125,20 +128,19 @@ where
 
                 let g = state.next_generation();
 
-                let state = TaskState {
+                let task_state = TaskState {
                     generation: g,
                     waiters: 1,
                     handle: task_handle,
                     watch_rx: rx.clone(),
                 };
 
+                state.map.insert(key.clone(), task_state);
+
                 generation = g;
-
-                rx
+                watch_rx = rx;
             }
-        };
-
-        std::mem::drop(state);
+        }
 
         defer! {
             let mut state = self.state.0.lock().unwrap();
@@ -151,9 +153,9 @@ where
         }
 
         loop {
-            _ = rx.changed().await;
+            _ = watch_rx.changed().await;
 
-            let val = (*rx.borrow_and_update()).clone();
+            let val = (*watch_rx.borrow_and_update()).clone();
             match val {
                 None => continue,
                 Some(val) => return Ok(val.clone()),
@@ -164,8 +166,10 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::{future::ready, sync::atomic::AtomicUsize};
+
     use super::*;
-    use tokio::runtime::Runtime;
+    use tokio::{runtime::Runtime, sync::Barrier};
 
     fn make_rt() -> Runtime {
         tokio::runtime::Builder::new_current_thread()
@@ -188,6 +192,43 @@ mod tests {
             let group = Group::new(handle.clone(), worker);
             let val = group.get(&0).await;
             assert_eq!(val, Ok(0));
+        });
+    }
+
+    #[test]
+    fn deduplicates() {
+        let rt = make_rt();
+        let handle = rt.handle();
+
+        let counter = Arc::new(AtomicUsize::new(0));
+        let c_clone = counter.clone();
+
+        let barrier = Arc::new(Barrier::new(2));
+
+        let worker = move |_key| {
+            let c = c_clone.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
+            let barrier_c = barrier.clone();
+            async move {
+                barrier_c.wait().await;
+                return c;
+            }
+        };
+
+        rt.block_on(async move {
+            let group = Group::new(handle.clone(), worker);
+
+            let group_c = group.clone();
+            tokio::spawn(async move {
+                let val = group_c.get(&0).await;
+                assert_eq!(val, Ok(1));
+            });
+
+            let group_c = group.clone();
+            tokio::spawn(async move {
+                let val = group_c.get(&0).await;
+                assert_eq!(val, Ok(1));
+            });
         });
     }
 }
