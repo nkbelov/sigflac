@@ -1,5 +1,3 @@
-mod new;
-
 use std::{
     collections::HashMap,
     hash::Hash,
